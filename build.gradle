@@ -1,0 +1,51 @@
+plugins {
+    id 'java-library'
+    id 'idea'
+}
+
+group = 'com.laosun'
+version = '1.0-SNAPSHOT'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+repositories {
+    // Mirrors FIRST, `mavenCentral()` last: the same order the engine uses, for the same measured reason (an
+    // unmirrored resolve spent minutes in TLS/connect timeouts before falling through).
+    maven { url 'https://maven.aliyun.com/repository/public' }
+    maven { url 'https://maven.aliyun.com/repository/central' }
+    mavenCentral()
+}
+
+dependencies {
+    // The battle engine, resolved through the composite build in settings.gradle.
+    //
+    // `api`, not `implementation`: this project's job is to hand a front end a battle cursor, and what it hands over
+    // ARE engine types (Battle, CanHit, Skill). A consumer that could not see them on its own compile classpath
+    // could not write a screen against this.
+    api 'com.laosun:aluminium:1.0-SNAPSHOT'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.9.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// The version travels INSIDE the artifact, so a front end can read it back with
+// `Package.getImplementationVersion()` -- the same reason the engine and the TUI both write these three.
+tasks.named('jar') {
+    manifest {
+        attributes(
+                'Implementation-Title': 'core',
+                'Implementation-Version': project.version,
+                'Implementation-Vendor': project.group)
+    }
+}

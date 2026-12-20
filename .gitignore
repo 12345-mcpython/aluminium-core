@@ -1,0 +1,9 @@
+.idea
+build
+.gradle
+
+logs/
+
+# Backups are scratch: a .bak goes stale, and `git checkout HEAD -- <path>` restores the INDEX rather than
+# HEAD. Keep them out.
+*.bak

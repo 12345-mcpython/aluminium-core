@@ -1,0 +1,8 @@
+// A COMPOSITE BUILD, not a published dependency.
+//
+// `includeBuild` makes Gradle substitute the sibling `aluminium` project for the `com.laosun:aluminium` coordinate,
+// so editing the engine takes effect here on the next build with no publish step. Same shape as the TUI project's
+// settings file, which is where this was measured to work.
+rootProject.name = 'core'
+
+includeBuild('../aluminium')
