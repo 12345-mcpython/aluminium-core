@@ -11,6 +11,7 @@ import com.laosun.aluminium.model.DoubleValue;
 import com.laosun.aluminium.battle.BattleDriver;
 import com.laosun.aluminium.entity.Enemy;
 import com.laosun.aluminium.entity.EnemyFactory;
+import com.laosun.aluminium.entity.Summon;
 import com.laosun.aluminium.utils.CharacterFactory;
 
 import java.util.ArrayList;
@@ -1490,7 +1491,7 @@ public final class BattleSession {
      *
      * @param name        the unit
      * @param actionValue how many action-value points until it acts; {@code 0} is the unit acting now
-     * @param ours        whether it is one of our characters, for colouring
+     * @param ours        whether it belongs to our camp (a character or one of our summons), for colouring
      * @param signal      the engine's own queue entry for it, which is what the timing is read from
      */
     public record ActionSlot(String name, double actionValue, boolean ours, Signal signal) {
@@ -1514,7 +1515,7 @@ public final class BattleSession {
                 continue;
             }
             axis.add(new ActionSlot(unit.getName(), battle.queue().getTimeRemaining(signal),
-                    unit instanceof Character, signal));
+                    battle.allies().contains(unit), signal));
         }
         return axis;
     }
@@ -1809,6 +1810,22 @@ public final class BattleSession {
      */
     public List<Enemy> enemies() {
         return battle.enemyUnits();
+    }
+
+    /**
+     * What our side summoned onto the field -- the memosprites (忆灵) and any other summon -- in roster order.
+     *
+     * <p>Our camp is {@code Battle.allies()}, which holds the characters AND whatever they summoned;
+     * {@link #party()} is the characters alone. A screen that drew only {@link #party()} would leave a memosprite
+     * acting on the action axis with no card anywhere on the field.
+     *
+     * @return our summons, dead included; empty for a party that summoned nothing
+     */
+    public List<Summon> summons() {
+        return battle.allies().stream()
+                .filter(Summon.class::isInstance)
+                .map(Summon.class::cast)
+                .toList();
     }
 
     /**
