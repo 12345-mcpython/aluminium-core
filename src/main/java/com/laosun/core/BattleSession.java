@@ -148,8 +148,14 @@ public final class BattleSession {
      * @param level  the level it enters at
      * @param weapon its light cone, or null for none
      * @param relics its relic pieces, at most one per slot
+     * @param exRank whether its 奇缘星魂 (EX rank) is equipped
      */
-    public record Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics) {
+    public record Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics, boolean exRank) {
+
+        /** The original four-field shape: the character's EX rank is not equipped. */
+        public Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics) {
+            this(cid, level, weapon, relics, false);
+        }
     }
 
     /** A party wearing nothing, which is what a picked party starts from. */
@@ -754,7 +760,7 @@ public final class BattleSession {
      */
     public static Character characterOf(Loadout member, Map<SkillType, Integer> levels) {
         Character hero = CharacterFactory.create(member.cid(), member.level(), true,
-                weaponOf(member.weapon()), suitOf(member.relics()));
+                weaponOf(member.weapon()), suitOf(member.relics()), 0, member.exRank());
         applySkillLevels(hero, levels);
         return hero;
     }
