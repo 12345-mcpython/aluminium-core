@@ -1,6 +1,7 @@
 package com.laosun.core;
 
 import com.laosun.aluminium.engine.Battle;
+import com.laosun.aluminium.battle.EntryMethod;
 import com.laosun.aluminium.enums.AttributeType;
 import com.laosun.aluminium.entity.CanHit;
 import com.laosun.aluminium.content.Constant;
@@ -87,6 +88,22 @@ public final class BattleSession {
      * @param level the level it enters at
      */
     public record Slot(int cid, int level) {
+    }
+
+    /**
+     * Who enters the next battle and how. The entering teammate is the active character at the start of
+     * the fight; they may have entered with their own technique or with a map basic attack. This is a
+     * separate fact from who released a technique.
+     *
+     * @param cid    the entering character's id, in the party
+     * @param method {@code TECHNIQUE} or {@code MAP_ATTACK}
+     */
+    public record Entry(int cid, EntryMethod method) {
+        public Entry {
+            if (method == null) {
+                throw new IllegalArgumentException("an entry needs a method: TECHNIQUE or MAP_ATTACK");
+            }
+        }
     }
 
     /**
@@ -303,6 +320,15 @@ public final class BattleSession {
     private Map<Integer, Map<SkillType, Integer>> skillLevels = Map.of();
 
     /**
+     * The entrance the caller asked for on the next build; {@code null} picks the first technique user
+     * by party order, and none when no technique is on. Kept as the setting a restart reuses.
+     */
+    private Entry requestedEntry;
+
+    /** The entrance the current battle was actually built with, or {@code null} when none was stated. */
+    private Entry activeEntry;
+
+    /**
      * The ids whose 秘技 are in play.
      *
      * <p>\u26a0 Seeded from {@link #party}, and it survives a {@link #reset()} on purpose: the switches are a SETTING, and the settings
@@ -430,11 +456,24 @@ public final class BattleSession {
      */
     public void resetWithLoadouts(List<Loadout> members, Set<Integer> techniques,
                                   Map<Integer, Map<SkillType, Integer>> skillLevels) {
+        resetWithLoadouts(members, techniques, skillLevels, null);
+    }
+
+    /**
+     * The same, with the teammate who actually enters and how they enter stated explicitly.
+     *
+     * @param members     the party and what each member wears; at least one member
+     * @param techniques  the ids whose technique is declared, or {@code null} for every member
+     * @param skillLevels cid to slot to level, or {@code null} for the levels the content declares
+     * @param entry       the entrant and entrance method, or {@code null} for the first declared technique user
+     */
+    public void resetWithLoadouts(List<Loadout> members, Set<Integer> techniques,
+                                  Map<Integer, Map<SkillType, Integer>> skillLevels, Entry entry) {
         if (members.isEmpty()) {
             throw new IllegalArgumentException("a battle needs at least one party member");
         }
         start(members.stream().map(member -> new Slot(member.cid(), member.level())).toList(),
-                List.copyOf(members), techniques, skillLevels);
+                List.copyOf(members), techniques, skillLevels, entry);
     }
 
     /**
@@ -449,10 +488,22 @@ public final class BattleSession {
      * @param techniques the ids whose technique is declared, or {@code null} for every member
      */
     public void resetWith(List<Slot> slots, Set<Integer> techniques) {
+        resetWith(slots, techniques, null);
+    }
+
+    /**
+     * Throws the current battle away and starts one with a hand-picked party, chosen technique switches
+     * and an explicit entrance: who enters, and whether by technique or map basic attack.
+     *
+     * @param slots      the party, in slot order; at least one member
+     * @param techniques the ids whose technique is declared, or {@code null} for every member
+     * @param entry      the entrant and entrance method, or {@code null} for the first declared technique user
+     */
+    public void resetWith(List<Slot> slots, Set<Integer> techniques, Entry entry) {
         if (slots.isEmpty()) {
             throw new IllegalArgumentException("a battle needs at least one party member");
         }
-        start(slots, bare(slots), techniques, null);
+        start(slots, bare(slots), techniques, null, entry);
     }
 
     /**
@@ -461,16 +512,20 @@ public final class BattleSession {
      * @param slots      the party, in slot order
      * @param members    what the party wears, in the same order
      * @param techniques the ids whose technique is declared, or {@code null} for every member
+     * @param entry      the entrant and entrance method, or {@code null} for the first declared technique user
      */
     private void start(List<Slot> slots, List<Loadout> members, Set<Integer> techniques,
-                       Map<Integer, Map<SkillType, Integer>> levels) {
+                       Map<Integer, Map<SkillType, Integer>> levels, Entry entry) {
         List<Slot> previousParty = party;
         List<Loadout> previousLoadouts = loadouts;
         Map<Integer, Map<SkillType, Integer>> previousLevels = skillLevels;
         Set<Integer> previousTechniques = new LinkedHashSet<>(techniquesOn);
+        Entry previousRequestedEntry = requestedEntry;
+        Entry previousActiveEntry = activeEntry;
         party = List.copyOf(slots);
         loadouts = members;
         skillLevels = levels == null ? Map.of() : Map.copyOf(levels);
+        requestedEntry = entry;
         techniquesOn.clear();
         for (int cid : partyIds()) {
             if (techniques == null || techniques.contains(cid)) {
@@ -486,6 +541,8 @@ public final class BattleSession {
             party = previousParty;
             loadouts = previousLoadouts;
             skillLevels = previousLevels;
+            requestedEntry = previousRequestedEntry;
+            activeEntry = previousActiveEntry;
             techniquesOn.clear();
             techniquesOn.addAll(previousTechniques);
             throw failed;
@@ -515,6 +572,8 @@ public final class BattleSession {
         // whose entries cannot name an action is not worth reading.
         nextDriver.withListener(log.listener());
         Battle nextBattle = nextDriver.battle();
+        Entry nextEntry = requestedEntry != null ? requestedEntry : defaultEntry();
+        applyEntry(nextBattle, nextEntry);
 
         // ⚠ The policy has to be replaced AFTER `of()` built the driver, because `of()` installs an AutoPolicy for
         // both camps. Our side is played by the person, so the `AutoPolicy` is kept for the enemies only -- the split
@@ -535,6 +594,7 @@ public final class BattleSession {
         driver = nextDriver;
         battle = nextBattle;
         player = nextPlayer;
+        activeEntry = nextEntry;
 
         // ⚠ NOT primed. `stepForward()` is what populates `queue.getCurrentActor()`, and it ALSO advances the clock to that
         // unit's action point -- so priming here made the opening screen show the first unit at 0 action time with the player
@@ -559,6 +619,86 @@ public final class BattleSession {
 
 
         notice = "";
+    }
+
+    /**
+     * The entrance a battle uses when the caller named none: the first party member whose technique is on.
+     * That is the single technique user in the common one-entrant setup; a caller with several technique
+     * users who wants a different active character states the entrant through an {@code Entry}.
+     *
+     * @return the default entrance, or {@code null} when nobody released a technique
+     */
+    private Entry defaultEntry() {
+        for (Slot slot : party) {
+            if (techniquesOn.contains(slot.cid())) {
+                return new Entry(slot.cid(), EntryMethod.TECHNIQUE);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Hand the stated entrance to the engine before {@code startBattle()}. A map basic attack also needs
+     * a living enemy to hit: the first one on the roster is the target of that entrance hit.
+     *
+     * @param nextBattle the built but unstarted battle
+     * @param entry      the entrance, or {@code null} for none
+     */
+    private void applyEntry(Battle nextBattle, Entry entry) {
+        if (entry == null) {
+            return;
+        }
+        Character entrant = null;
+        for (Character member : nextBattle.characters()) {
+            if (member.getCid() == entry.cid()) {
+                entrant = member;
+                break;
+            }
+        }
+        if (entrant == null) {
+            throw new IllegalArgumentException(
+                    "the entrant " + entry.cid() + " is not a member of this battle's party");
+        }
+        switch (entry.method()) {
+            case TECHNIQUE -> nextBattle.declareEntrant(entrant, EntryMethod.TECHNIQUE);
+            case MAP_ATTACK -> {
+                Enemy target = null;
+                for (Enemy enemy : nextBattle.enemyUnits()) {
+                    if (!enemy.isDeath()) {
+                        target = enemy;
+                        break;
+                    }
+                }
+                if (target == null) {
+                    throw new IllegalArgumentException(
+                            "a map-attack entrance needs a living enemy for the entrance hit");
+                }
+                nextBattle.declareMapAttack(entrant, target);
+                nextBattle.declareEntrant(entrant, EntryMethod.MAP_ATTACK);
+            }
+        }
+        // Pearl's 【美学底本】 is the earlier, engine-held version of the same entrance holder. The
+        // core is the only layer that knows which party member carries her technique, so it hands the
+        // engine the same declared entrant whenever her technique is one of the released ones.
+        boolean pearlReleased = false;
+        for (int cid : techniquesOn) {
+            if (cid == 1503) {
+                pearlReleased = true;
+                break;
+            }
+        }
+        if (pearlReleased) {
+            nextBattle.markArchetypeHolder(entrant);
+        }
+    }
+
+    /**
+     * The entrance the running battle was built with, or {@code null} when none was stated.
+     *
+     * @return the active entry
+     */
+    public Entry entry() {
+        return activeEntry;
     }
 
 
