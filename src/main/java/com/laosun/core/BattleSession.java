@@ -9,16 +9,19 @@ import com.laosun.aluminium.engine.Signal;
 import com.laosun.aluminium.entity.Character;
 import com.laosun.aluminium.model.DoubleValue;
 import com.laosun.aluminium.battle.BattleDriver;
+import com.laosun.aluminium.battle.WaveManager;
 import com.laosun.aluminium.entity.Enemy;
 import com.laosun.aluminium.entity.EnemyFactory;
 import com.laosun.aluminium.entity.Summon;
 import com.laosun.aluminium.utils.CharacterFactory;
+import com.laosun.aluminium.utils.StageFactory;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashSet;
+import java.util.Random;
 import com.laosun.aluminium.enums.SkillType;
 import com.laosun.aluminium.enums.RelicType;
 import com.laosun.aluminium.equipment.Relic;
@@ -27,6 +30,7 @@ import com.laosun.aluminium.equipment.Weapon;
 import com.laosun.aluminium.data.RelicSets;
 import com.laosun.aluminium.model.RelicSet;
 import com.laosun.aluminium.model.WeaponData;
+import com.laosun.aluminium.model.StageBean;
 import com.laosun.aluminium.content.GameData;
 import com.laosun.aluminium.skill.DefaultSkill;
 import java.util.EnumMap;
@@ -187,6 +191,17 @@ public final class BattleSession {
 
     private BattleDriver driver;
     private Battle battle;
+
+    /** The wave manager of a stage battle, or {@code null} for the fixed demo battle. */
+    private WaveManager waves;
+
+    /**
+     * The stage the next battle is built from, or {@code null} for the session's demo battle.
+     *
+     * <p>A setting, like the enemy level: it applies when the battle is built, never to the fight already on
+     * screen.
+     */
+    private Integer stageId;
 
     /** Our side's decision-maker: holds whatever the person chose for the coming turn. */
     private SidedPolicy.PlayerPolicy player;
@@ -572,15 +587,29 @@ public final class BattleSession {
         // cannot start -- measured, one whose technique rule reads a parameter row its skill does not have -- used to leave
         // the session holding a half-built battle, and every later command failed on the wreckage. A refused party must
         // leave the fight on screen exactly as it was.
-        BattleDriver nextDriver = BattleDriver.of(newParty(), newEnemies(), SEED,
-                anyTechniqueOn() ? declaredTechniques() : null);
+        Battle.Techniques nextTechniques = anyTechniqueOn() ? declaredTechniques() : null;
+        Battle nextBattle;
+        WaveManager nextWaves;
+        if (stageId == null) {
+            nextBattle = new Battle(newParty(), newEnemies(), new Random(SEED), nextTechniques);
+            nextWaves = null;
+        } else {
+            StageBean stage = StageFactory.requireStage(stageId);
+            nextBattle = new Battle(newParty(), new ArrayList<>(), new Random(SEED), GameData.DEFAULT,
+                    nextTechniques);
+            nextWaves = new WaveManager(nextBattle, stage, GameData.DEFAULT);
+            if (!nextWaves.prepareNextWave()) {
+                throw new IllegalArgumentException("stage " + stageId + " has no monsters in any wave");
+            }
+        }
+        BattleDriver nextDriver = new BattleDriver(nextBattle, new AutoPolicy());
         // The log is filled from the engine's own events rather than by diffing numbers. Diffing would show the
         // consequence ("somebody lost 400 HP") but never the cause ("冰锋 used its basic attack"), and a battle log
         // whose entries cannot name an action is not worth reading.
         nextDriver.withListener(log.listener());
-        Battle nextBattle = nextDriver.battle();
         Entry nextEntry = requestedEntry != null ? requestedEntry : defaultEntry();
-        applyEntry(nextBattle, nextEntry);
+        applyEntry(nextBattle, nextEntry,
+                nextWaves == null ? nextBattle.enemyUnits() : nextWaves.preparedEnemies());
 
         // ⚠ The policy has to be replaced AFTER `of()` built the driver, because `of()` installs an AutoPolicy for
         // both camps. Our side is played by the person, so the `AutoPolicy` is kept for the enemies only -- the split
@@ -597,9 +626,16 @@ public final class BattleSession {
         // \u26a0 Through the driver, so the listener hears about the start. Calling `battle.startBattle()` directly left
         // `onBattleStart` dead -- measured, a whole battle with no first line in the log.
         nextDriver.startBattle();
+        if (nextWaves != null) {
+            // The first wave prepares before the opening so a declared map attack can name its target; it enters
+            // here, after the opening hooks, exactly as every later wave does.
+            nextWaves.enterPreparedWave();
+            nextBattle.processRequests();
+        }
 
         driver = nextDriver;
         battle = nextBattle;
+        waves = nextWaves;
         player = nextPlayer;
         activeEntry = nextEntry;
 
@@ -650,8 +686,10 @@ public final class BattleSession {
      *
      * @param nextBattle the built but unstarted battle
      * @param entry      the entrance, or {@code null} for none
+     * @param candidates the enemies a map attack may target: for a stage battle the prepared first wave, since
+     *                   its monsters are not on the roster until after the opening
      */
-    private void applyEntry(Battle nextBattle, Entry entry) {
+    private void applyEntry(Battle nextBattle, Entry entry, List<? extends CanHit> candidates) {
         if (entry == null) {
             return;
         }
@@ -670,8 +708,8 @@ public final class BattleSession {
             case TECHNIQUE -> nextBattle.declareEntrant(entrant, EntryMethod.TECHNIQUE);
             case MAP_ATTACK -> {
                 Enemy target = null;
-                for (Enemy enemy : nextBattle.enemyUnits()) {
-                    if (!enemy.isDeath()) {
+                for (CanHit candidate : candidates) {
+                    if (candidate instanceof Enemy enemy && !enemy.isDeath()) {
                         target = enemy;
                         break;
                     }
@@ -706,6 +744,51 @@ public final class BattleSession {
      */
     public Entry entry() {
         return activeEntry;
+    }
+
+    /**
+     * The stage the next battle is built from, or {@code null} for the demo battle.
+     *
+     * @return the stage id, or {@code null}
+     */
+    public Integer stageId() {
+        return stageId;
+    }
+
+    /**
+     * Chooses the stage the NEXT battle is built from. The battle on screen, if any, is left untouched;
+     * {@link #reset()} applies the choice.
+     *
+     * <p>Passing {@code null} returns to the demo battle (the session's own three fixed enemies). A non-null id
+     * must be a stage the engine's stage table knows, otherwise the call is refused rather than allowed to
+     * fail later at build time.
+     *
+     * @param stageId a stage id, or {@code null} for the demo battle
+     * @throws IllegalArgumentException when the id is not a known stage
+     */
+    public void stage(Integer stageId) {
+        if (stageId != null && !StageFactory.hasStage(stageId)) {
+            throw new IllegalArgumentException("unknown stage id: " + stageId);
+        }
+        this.stageId = stageId;
+    }
+
+    /**
+     * Which wave the current battle is in, starting from 1. A demo battle is a single wave.
+     *
+     * @return the current wave number
+     */
+    public int wave() {
+        return waves == null ? 1 : Math.max(1, waves.getWaveIndex() + 1);
+    }
+
+    /**
+     * How many waves the current battle's stage has. A demo battle is a single wave.
+     *
+     * @return the wave count
+     */
+    public int waveCount() {
+        return waves == null ? 1 : waves.getWaveCount();
     }
 
 
@@ -1761,6 +1844,13 @@ public final class BattleSession {
         // end could advance a battle but not observe one -- it could see that something happened, never what.
         boolean moved = driver.step(log.nextTurn());
         log.turnTaken();
+        // A cleared wave is not a victory while another waits. Bring the next wave in before priming the next
+        // actor, so the queue -- and the "next actor" the screen shows -- already belong to the new wave.
+        if (waves != null && waves.getWaveIndex() >= 0 && waves.isCurrentWaveCleared() && waves.hasNextWave()) {
+            if (waves.nextWave()) {
+                battle.processRequests();
+            }
+        }
         // ⚠ Re-armed after the turn, so the screen can name whoever is next. This is the call that must stay: the engine
         // populates `getCurrentActor()` only when the queue is advanced, and the turn just consumed the previous reading.
         prime();
