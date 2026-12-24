@@ -3,6 +3,7 @@ package com.laosun.core;
 import com.laosun.aluminium.battle.EntryMethod;
 import com.laosun.aluminium.content.Constant;
 import com.laosun.aluminium.data.EndgameModes;
+import com.laosun.aluminium.data.EliteGroups;
 import com.laosun.aluminium.entity.Enemy;
 import com.laosun.aluminium.model.StageBean;
 import com.laosun.aluminium.utils.StageFactory;
@@ -32,8 +33,10 @@ public class EndgameStageTest {
                 "stage " + stageId + " wave 1 has " + wave.size() + " monsters");
         for (int i = 0; i < wave.size(); i++) {
             Enemy enemy = session.enemies().get(i);
+            Integer eliteId = stage.eliteGroupId(0);
             Enemy expected = com.laosun.aluminium.entity.EnemyFactory.create(
-                    wave.get(i), stage.level(), stage.hardLevelGroup());
+                    wave.get(i), stage.level(), stage.hardLevelGroup(),
+                    eliteId == null ? EliteGroups.NONE : EliteGroups.of(eliteId));
             Assertions.assertAll("stage " + stageId + " wave 1 monster " + i,
                     () -> Assertions.assertEquals(expected.getName(), enemy.getName()),
                     () -> Assertions.assertEquals(stage.level(), enemy.getLevel()),
