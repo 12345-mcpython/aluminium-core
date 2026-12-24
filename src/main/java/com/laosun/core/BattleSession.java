@@ -597,6 +597,7 @@ public final class BattleSession {
             StageBean stage = StageFactory.requireStage(stageId);
             nextBattle = new Battle(newParty(), new ArrayList<>(), new Random(SEED), GameData.DEFAULT,
                     nextTechniques);
+            StageFactory.applyStageRules(nextBattle, stageId);
             nextWaves = new WaveManager(nextBattle, stage, GameData.DEFAULT);
             if (!nextWaves.prepareNextWave()) {
                 throw new IllegalArgumentException("stage " + stageId + " has no monsters in any wave");
@@ -789,6 +790,28 @@ public final class BattleSession {
      */
     public int waveCount() {
         return waves == null ? 1 : waves.getWaveCount();
+    }
+
+    /**
+     * The round limit of the current stage battle, or {@code null} when the battle has none.
+     *
+     * @return the limit
+     */
+    public Integer roundLimit() {
+        return battle.getRoundLimit();
+    }
+
+    /**
+     * How many rounds remain before the stage's round limit is reached, or {@code null} when there is no limit.
+     *
+     * @return the remaining rounds, never negative
+     */
+    public Integer roundsLeft() {
+        Integer limit = battle.getRoundLimit();
+        if (limit == null) {
+            return null;
+        }
+        return Math.max(0, limit - (battle.getRound() - 1));
     }
 
 
