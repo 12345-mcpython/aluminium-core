@@ -153,4 +153,33 @@ public class EndgameStageTest {
         Assertions.assertEquals(1, session.waveCount(), "the demo battle is a single wave of three monsters");
         Assertions.assertEquals(BattleSession.DEMO_ENEMIES.length, session.enemies().size());
     }
+
+    @Test
+    public void aMemoryStageCarriesItsRoundLimitAndStarwardLimit() {
+        assumeStageData();
+        EndgameModes.Mode memory = EndgameModes.mode("memory");
+        EndgameModes.Entry entry = memory.seasons().get(memory.seasons().size() - 1)
+                .entries().get(11);
+        Assertions.assertTrue(entry.hasStarward());
+        int normal = entry.nodes().get(0);
+        int starward = entry.nodes(true).get(0);
+
+        BattleSession session = new BattleSession();
+        session.stage(normal);
+        session.reset();
+        Assertions.assertEquals(entry.rounds(), session.roundLimit());
+        Assertions.assertEquals(entry.rounds(), session.roundsLeft(),
+                "a battle starts with its whole round allowance");
+
+        session.stage(starward);
+        session.reset();
+        Assertions.assertEquals(entry.rounds(true), session.roundLimit(),
+                "the Starward variant carries the Starward round limit");
+        Assertions.assertEquals(entry.rounds(true), session.roundsLeft());
+
+        session.stage(null);
+        session.reset();
+        Assertions.assertNull(session.roundLimit(), "the demo battle has no round limit");
+        Assertions.assertNull(session.roundsLeft());
+    }
 }
