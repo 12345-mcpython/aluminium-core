@@ -1660,13 +1660,32 @@ public final class BattleSession {
      * arithmetic would be a second implementation of a rule the engine owns -- and it would disagree the moment anything
      * re-timed the bar (a weakness break delays a unit by 25%, and several effects advance or delay one).
      *
+     * <p>A pending free turn is placed first at action value zero. The queue itself only pins that actor to the
+     * front when the turn is consumed, so its normal queue entry still carries the unit's ordinary wait; reading
+     * only the queue would show the owner of the next extra turn in the middle of the axis and leave the actor the
+     * session names as next somewhere else.
+     *
      * @return the axis, nearest first; empty when nothing can act
      */
     public List<ActionSlot> actionAxis() {
+        List<Signal> queued = battle.getQueueSnapshot();
+        CanHit free = pendingFreeTurnActor();
+        Signal freeSignal = null;
+        if (free != null) {
+            for (Signal signal : queued) {
+                if (signal.getCanHit() == free) {
+                    freeSignal = signal;
+                    break;
+                }
+            }
+        }
         List<ActionSlot> axis = new ArrayList<>();
-        for (Signal signal : battle.getQueueSnapshot()) {
+        if (free != null) {
+            axis.add(new ActionSlot(free.getName(), 0, battle.allies().contains(free), freeSignal));
+        }
+        for (Signal signal : queued) {
             CanHit unit = signal.getCanHit();
-            if (unit == null || unit.isDeath()) {
+            if (unit == null || unit.isDeath() || unit == free) {
                 continue;
             }
             axis.add(new ActionSlot(unit.getName(), battle.queue().getTimeRemaining(signal),
