@@ -4,6 +4,8 @@ import com.laosun.aluminium.enums.DamageElement;
 import com.laosun.aluminium.enums.DamageType;
 import com.laosun.aluminium.entity.CanHit;
 import com.laosun.aluminium.entity.Character;
+import com.laosun.aluminium.entity.Enemy;
+import com.laosun.aluminium.entity.GluttonyHp;
 import com.laosun.aluminium.damage.Damage;
 import com.laosun.aluminium.battle.BattleDriver;
 import com.laosun.aluminium.battle.BattleListener;
@@ -96,6 +98,20 @@ final class BattleLog {
      */
     private final List<EffectLine> turnEffects = new ArrayList<>();
 
+    /**
+     * What each enemy's HP-bar and 贪饕 state looked like the last time a hit settled on it.
+     *
+     * <p>⚠ The engine announces a bar change on its trigger bus, which no listener of this log is attached to, so
+     * the two facts a reader needs -- "a new bar opened" and "the lock held / was released" -- are read from the
+     * monster itself, before and after. Recorded per monster, and empty at the start of a battle so the first hit
+     * only establishes the baseline.
+     */
+    private final Map<Enemy, EnemyShape> enemyShapes = new LinkedHashMap<>();
+
+    /** One monster's observable bar / 贪饕 state, as this log last saw it. */
+    private record EnemyShape(int bar, boolean gluttonyTriggered, boolean gluttonyReleased) {
+    }
+
     /** How many turns have finished. */
     int turnsTaken() {
         return turnsTaken;
@@ -175,6 +191,63 @@ final class BattleLog {
         trimmed = 0;
         turnActor = null;
         turnSkill = null;
+        enemyShapes.clear();
+    }
+
+    /**
+     * Records what every given enemy's bar / 贪饕 state is right now, writing nothing.
+     *
+     * <p>⚠ The session calls this when a battle starts and whenever a wave enters. Without it the first hit on a
+     * monster would only establish the baseline, and a change that happens ON that first hit -- which is exactly
+     * when a one-hit bar opens and when the 贪饕 lock first triggers -- would never be written.
+     *
+     * @param units the units on the field
+     */
+    void watch(Iterable<? extends CanHit> units) {
+        for (CanHit unit : units) {
+            if (unit instanceof Enemy enemy && !enemyShapes.containsKey(enemy)) {
+                enemyShapes.put(enemy, shapeOf(enemy));
+            }
+        }
+    }
+
+    private static EnemyShape shapeOf(Enemy enemy) {
+        GluttonyHp gluttony = enemy.getGluttony();
+        return new EnemyShape(enemy.getHpBarIndex(),
+                gluttony != null && gluttony.isFirstTriggered(),
+                gluttony != null && gluttony.isDisabled());
+    }
+
+    /**
+     * Writes out what changed on a monster between the previous settled hit and this one.
+     *
+     * <p>⚠ Called for EVERY settled instance, including one that a shield absorbed: the state is read from the
+     * monster, not from this hit's numbers, so a hit that opened a bar and a hit that did not are told apart by
+     * the monster and not by {@code applied}.
+     *
+     * @param defender the unit the hit landed on, possibly null
+     */
+    private void noteEnemyShape(CanHit defender) {
+        if (!(defender instanceof Enemy enemy)) {
+            return;
+        }
+        EnemyShape now = shapeOf(enemy);
+        EnemyShape before = enemyShapes.put(enemy, now);
+        if (before == null) {
+            return;
+        }
+        if (now.bar() > before.bar()) {
+            appendLog(new TurnLog(turnsTaken + 1, partner(enemy), "event",
+                    "opens HP bar " + (now.bar() + 1) + " of " + enemy.getHpBarCount()));
+        }
+        if (now.gluttonyTriggered() && !before.gluttonyTriggered()) {
+            appendLog(new TurnLog(turnsTaken + 1, partner(enemy), "event",
+                    "gluttony lock holds: survives the mortal hit and refills"));
+        }
+        if (now.gluttonyReleased() && !before.gluttonyReleased()) {
+            appendLog(new TurnLog(turnsTaken + 1, partner(enemy), "event",
+                    "gluttony lock released: the next mortal hit kills"));
+        }
     }
 
     /**
@@ -243,6 +316,7 @@ final class BattleLog {
 
         @Override
         public void onDamage(Damage damage, double applied, double hpLoss, double shieldAbsorbed, boolean died) {
+            noteEnemyShape(damage == null ? null : damage.getDefender());
             if (applied <= 0) {
                 return;                     // absorbed to nothing: a number no reader needs, and it reads as a hit
             }
@@ -258,7 +332,11 @@ final class BattleLog {
             // victim's turn and its attacker is whoever applied it. Filing it under the victim's action made a monster
             // appear to damage itself -- `\u51b0\u950b used COMMON - 132 to \u51b0\u950b` -- and credited the wrong unit.
             // It is written out at once, naming its real source.
-            if (damage.getType() == DamageType.DOT) {
+            //
+            // \u26a0 The discriminator is the engine's own `isDot()`, not `== DOT`: a weakness break's bleed is
+            // `BREAK_DOT`, which the engine states is still a DOT, and keying on the single value let a break's bleed
+            // fall through to the turn's collected damage -- where it was written out with NOBODY's name on it.
+            if (damage.getType() != null && damage.getType().isDot()) {
                 appendLog(new TurnLog(turnsTaken + 1, by == null ? "?" : by.getName(), "damage",
                         BattleLogText.shortNumber(applied) + " to " + target));
                 return;
@@ -364,23 +442,17 @@ final class BattleLog {
     }
 
     /**
-     * Writes out damage that the current action did not cause, on its own line.
+     * Writes out damage that settled BEFORE the turn's action was announced, on its own line.
      *
      * <p>Damage over time settles at the start of a turn, before that turn's action, so it belongs to no action. Folding
      * it into the next one would claim the action caused it.
+     *
+     * <p>⚠ Delegates to {@link #writeAlienDamage()} rather than writing its own row. The split is the same one -- damage
+     * the acting unit did not cause -- and this method used to join it all under an EMPTY actor, so a reader could not
+     * tell who dealt it. One place now decides how such damage is grouped and whose name it carries.
      */
     private void flushUnownedDamage() {
-        List<BattleSession.DamageLine> unowned = new ArrayList<>();
-        for (BattleSession.DamageLine line : turnDamage) {
-            if (line.by() != turnActor) {
-                unowned.add(line);
-            }
-        }
-        if (unowned.isEmpty()) {
-            return;
-        }
-        turnDamage.removeAll(unowned);
-        appendLog(new TurnLog(turnsTaken + 1, "", "damage", BattleLogText.describeDamage(unowned)));
+        writeAlienDamage();
     }
 
     /**

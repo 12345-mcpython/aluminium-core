@@ -12,6 +12,8 @@ import com.laosun.aluminium.battle.BattleDriver;
 import com.laosun.aluminium.battle.WaveManager;
 import com.laosun.aluminium.entity.Enemy;
 import com.laosun.aluminium.entity.EnemyFactory;
+import com.laosun.aluminium.data.GluttonyRules;
+import com.laosun.aluminium.entity.GluttonyHp;
 import com.laosun.aluminium.entity.Summon;
 import com.laosun.aluminium.utils.CharacterFactory;
 import com.laosun.aluminium.utils.StageFactory;
@@ -22,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashSet;
 import java.util.Random;
+import java.util.function.Consumer;
 import com.laosun.aluminium.enums.SkillType;
 import com.laosun.aluminium.enums.RelicType;
 import com.laosun.aluminium.equipment.Relic;
@@ -428,6 +431,24 @@ public final class BattleSession {
     private String notice = "";
 
     /**
+     * A judge-only hook applied to the freshly built enemies, before the battle starts.
+     *
+     * <p>⚠ Package-private on purpose. The shipped content carries no enemy with an extra-action allowance, and
+     * the multi-bar and 贪饕 monsters only appear in some stages, so a judge that wants to see what this session
+     * does with them has to state them. It mutates the monsters it is given and never the list itself.
+     */
+    private Consumer<List<Enemy>> enemyFixture;
+
+    /**
+     * States the enemy state the NEXT battle is built with, or {@code null} for the content's own.
+     *
+     * @param fixture applied to the freshly built enemies before the battle starts
+     */
+    void enemyFixture(Consumer<List<Enemy>> fixture) {
+        this.enemyFixture = fixture;
+    }
+
+    /**
      * A fresh battle, started and waiting for its first turn.
      */
     public BattleSession() {
@@ -591,16 +612,27 @@ public final class BattleSession {
         Battle nextBattle;
         WaveManager nextWaves;
         if (stageId == null) {
-            nextBattle = new Battle(newParty(), newEnemies(), new Random(SEED), nextTechniques);
+            List<Enemy> built = newEnemies();
+            if (enemyFixture != null) {
+                enemyFixture.accept(built);
+            }
+            nextBattle = new Battle(newParty(), built, new Random(SEED), nextTechniques);
             nextWaves = null;
         } else {
             StageBean stage = StageFactory.requireStage(stageId);
             nextBattle = new Battle(newParty(), new ArrayList<>(), new Random(SEED), GameData.DEFAULT,
                     nextTechniques);
             StageFactory.applyStageRules(nextBattle, stageId);
-            nextWaves = new WaveManager(nextBattle, stage, GameData.DEFAULT);
+            // ⚠ The four-argument constructor is the one that carries the stage's own invasion binding. The
+            // three-argument one passes none, and a stage battle built with it silently fights monsters that were
+            // never given their 贪饕 rule -- the screen would then show ordinary bars where the content says
+            // otherwise.
+            nextWaves = new WaveManager(nextBattle, stage, GameData.DEFAULT, GluttonyRules.stage(stageId));
             if (!nextWaves.prepareNextWave()) {
                 throw new IllegalArgumentException("stage " + stageId + " has no monsters in any wave");
+            }
+            if (enemyFixture != null) {
+                enemyFixture.accept(nextWaves.preparedEnemies());
             }
         }
         BattleDriver nextDriver = new BattleDriver(nextBattle, new AutoPolicy());
@@ -660,6 +692,9 @@ public final class BattleSession {
 
 
         log.clear();
+        // ⚠ After the clear, which drops the previous battle's shapes: the monsters on the field now are this
+        // battle's, and a bar that opens or a lock that triggers on their FIRST hit has to have a baseline.
+        log.watch(battle.enemyUnits());
 
 
         notice = "";
@@ -1736,6 +1771,14 @@ public final class BattleSession {
      * {@code stepForward} at the start of every {@code step()}, so priming twice would skip a turn.
      */
     private void prime() {
+        // ⚠ A pending free turn must NOT be consumed here. `Queue.move()` hands an extra turn or an inserted
+        // action over the moment it is asked to advance, and the driver's own `stepForward` at the start of the
+        // next `step()` would then restore that unit's schedule and give the queue to somebody else -- the free
+        // turn would be announced and never played. So the queue is left alone and `nextActor()` reads the
+        // pending holder instead.
+        if (pendingFreeTurnActor() != null) {
+            return;
+        }
         battle.stepForward();
         primed = true;
     }
@@ -1865,6 +1908,16 @@ public final class BattleSession {
         // ⚠ The turn NUMBER has to be supplied, because the listener's per-turn callbacks are gated on it: the
         // no-argument `step()` reports none, so it fires none. Before the engine made this overload public, a front
         // end could advance a battle but not observe one -- it could see that something happened, never what.
+        // A free turn -- an enemy's earned extra action, or an inserted action -- is announced here rather than by
+        // the engine's listener, which has no callback for it: the queue is the only place that still knows, and
+        // only until this step consumes it.
+        CanHit free = pendingFreeTurnActor();
+        if (free != null) {
+            log.write(new TurnLog(log.nextTurn(), free.getName(), "event",
+                    pendingInsertedActor() != null
+                            ? "takes an inserted action (a free turn)"
+                            : "takes an extra turn"));
+        }
         boolean moved = driver.step(log.nextTurn());
         log.turnTaken();
         // A cleared wave is not a victory while another waits. Bring the next wave in before priming the next
@@ -1872,6 +1925,9 @@ public final class BattleSession {
         if (waves != null && waves.getWaveIndex() >= 0 && waves.isCurrentWaveCleared() && waves.hasNextWave()) {
             if (waves.nextWave()) {
                 battle.processRequests();
+                // The new wave's monsters are on the field now; record what they look like before anything hits
+                // them, for the same reason the opening does.
+                log.watch(battle.enemyUnits());
             }
         }
         // ⚠ Re-armed after the turn, so the screen can name whoever is next. This is the call that must stay: the engine
@@ -2011,6 +2067,13 @@ public final class BattleSession {
      * @return the next actor
      */
     public CanHit nextActor() {
+        // A pending extra turn or inserted action acts before the heap, and the session deliberately does not
+        // advance the queue while one waits -- so the queue's own "current actor" is stale and the pending holder
+        // is the answer.
+        CanHit free = pendingFreeTurnActor();
+        if (free != null) {
+            return free;
+        }
         var signal = battle.queue().getCurrentActor();
         if (signal != null) {
             return signal.getCanHit();
@@ -2044,5 +2107,126 @@ public final class BattleSession {
      */
     public String lastAction() {
         return log.lastAction();
+    }
+
+    /**
+     * Whether the turn {@link #advance()} would take next is a free turn: an extra turn or an inserted action.
+     *
+     * <p>A free turn spends no action value and does not advance the round, and the engine's listener cannot say
+     * one happened -- so a screen that wants to mark it has to ask before the turn is taken.
+     *
+     * @return {@code true} while such a turn is waiting
+     */
+    public boolean nextTurnIsFree() {
+        return pendingFreeTurnActor() != null;
+    }
+
+    /**
+     * Whether the free turn {@link #advance()} would take next is an extra turn rather than an inserted action.
+     *
+     * <p>The two are told apart because a screen has to word them differently: an extra turn is one a unit earned
+     * and the game names, while an inserted action is content cutting in front of the action order (1415's ultimate
+     * gives another unit a turn, for one). Both spend no action value, so both are free turns.
+     *
+     * @return {@code true} while an extra turn is waiting
+     */
+    public boolean nextTurnIsExtraTurn() {
+        return pendingInsertedActor() == null && pendingExtraTurnActor() != null;
+    }
+
+    /**
+     * How many HP bars a unit has: 1 for anything that is not an enemy with bar data.
+     *
+     * @param unit the unit
+     * @return the bar count, at least 1
+     */
+    public int hpBarCount(CanHit unit) {
+        return unit instanceof Enemy enemy ? enemy.getHpBarCount() : 1;
+    }
+
+    /**
+     * Which HP bar a unit is currently on, counted from 0. Only the current bar's ceiling is the unit's max HP.
+     *
+     * @param unit the unit
+     * @return the zero-based bar index
+     */
+    public int hpBarIndex(CanHit unit) {
+        return unit instanceof Enemy enemy ? enemy.getHpBarIndex() : 0;
+    }
+
+    /**
+     * How many extra actions an enemy's own turn may append.
+     *
+     * @param unit the unit
+     * @return the kit's quota, 0 for a unit without one
+     */
+    public int extraActionsPerTurn(CanHit unit) {
+        return unit instanceof Enemy enemy ? enemy.getExtraActionsPerTurn() : 0;
+    }
+
+    /**
+     * How much of that quota is still unspent in the current turn chain.
+     *
+     * @param unit the unit
+     * @return the remaining allowance, 0 for a unit without one
+     */
+    public int extraActionsRemaining(CanHit unit) {
+        return unit instanceof Enemy enemy ? enemy.getExtraActionsRemaining() : 0;
+    }
+
+    /**
+     * A monster's 贪饕 state, exactly as the engine holds it.
+     *
+     * @param active        whether a mortal hit is currently stopped by the lock
+     * @param eligible      whether the monster is in the phase the rule is armed for
+     * @param firstTriggered whether the first mortal hit has already been survived
+     * @param disabled      whether the suppression reached the threshold and released the lock for good
+     * @param dirtyRatio    suppression progress in [0, 1]
+     * @param killThreshold the progress at which the lock is released
+     * @param activePhase   0 = the monster's last HP bar, otherwise an exact 1-based phase
+     */
+    public record Gluttony(boolean active, boolean eligible, boolean firstTriggered, boolean disabled,
+                           double dirtyRatio, double killThreshold, int activePhase) {
+    }
+
+    /**
+     * A unit's 贪饕 state, or {@code null} when it carries no such rule.
+     *
+     * @param unit the unit
+     * @return the state, or {@code null}
+     */
+    public Gluttony gluttony(CanHit unit) {
+        if (!(unit instanceof Enemy enemy) || !enemy.hasGluttony()) {
+            return null;
+        }
+        GluttonyHp state = enemy.getGluttony();
+        return new Gluttony(state.isActive(), state.isEligible(), state.isFirstTriggered(), state.isDisabled(),
+                state.getDirtyRatio(), state.getParams().killThreshold(), state.getActivePhase());
+    }
+
+    /**
+     * The unit that will take a free turn next, or {@code null}: an inserted action first, then an extra turn,
+     * which is the order the engine's queue itself hands them out in.
+     *
+     * @return the pending free-turn actor, or {@code null}
+     */
+    private CanHit pendingFreeTurnActor() {
+        CanHit inserted = pendingInsertedActor();
+        return inserted != null ? inserted : pendingExtraTurnActor();
+    }
+
+    private CanHit pendingInsertedActor() {
+        if (battle == null || battle.isOver()) {
+            return null;
+        }
+        Signal inserted = battle.queue().getInsertedSignal();
+        return inserted == null ? null : inserted.getCanHit();
+    }
+
+    private CanHit pendingExtraTurnActor() {
+        if (battle == null || battle.isOver()) {
+            return null;
+        }
+        return battle.queue().getExtraTurnActor();
     }
 }
