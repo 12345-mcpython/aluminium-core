@@ -1,6 +1,8 @@
 package com.laosun.core;
 
 import com.laosun.aluminium.entity.CanHit;
+import com.laosun.aluminium.entity.Character;
+import com.laosun.aluminium.enums.SkillType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -478,18 +480,9 @@ public class BattleLogTest {
         BattleSession session = new BattleSession();
 
         // March 7th shields herself first, because her counter needs `target has_shield`.
-        int shieldedOn = -1;
-        for (int i = 0; i < 20 && shieldedOn < 0 && !session.isOver(); i++) {
-            session.advance();
-            for (BattleSession.TurnLog entry : session.log()) {
-                if (entry.actor().startsWith("March") && entry.action().contains("shield +")
-                        && entry.action().contains("March")) {
-                    shieldedOn = entry.turn();
-                }
-            }
-        }
+        int shieldedOn = shieldHerself(session);
         Assertions.assertTrue(shieldedOn > 0,
-                "precondition: March 7th must have shielded herself within twenty turns; log was " + session.log());
+                "precondition: March 7th must have shielded herself; log was " + session.log());
 
         for (int i = 0; i < 20 && !session.isOver(); i++) {
             session.advance();
@@ -661,14 +654,15 @@ public class BattleLogTest {
     /**
      * ⭐ The counter's damage is logged when it fires, which is the part a reader can act on.
      *
-     * <p>\u26a0 `per_turn` counts the OWNER's turns, not every turn. Measured with the firing map read directly: the counter fired
-     * at t13 and t14, and its count was not cleared until March 7th's own turn began at t17 -- so a third hit at t16 correctly
-     * got no counter. That is the documented contract (`CanHit.tickTriggerCooldowns` clears the counters when that combatant's
-     * turn comes round), and it is worth stating here because the opposite reading looks like a bug: it is not.
+     * <p>\u26a0 `per_turn` counts the OWNER's turns, not every turn: a hit that lands between two of her own turns is
+     * answered, and one that lands after her allowance for the turn is spent is not. That is the documented contract
+     * (`CanHit.tickTriggerCooldowns` clears the counters when that combatant's turn comes round), and it is worth stating
+     * here because the opposite reading looks like a bug: it is not.
      */
     @Test
     public void theCountersDamageIsLoggedWhenItFires() {
         BattleSession session = new BattleSession();
+        shieldHerself(session);
         for (int i = 0; i < 30 && !session.isOver(); i++) {
             session.advance();
         }
@@ -734,6 +728,37 @@ public class BattleLogTest {
         Assertions.assertTrue(opening.stream().anyMatch(entry -> entry.actor().equals("Himeko")
                         && entry.action().contains("changed damage taken")),
                 "her 秘技's clause must be visible, not merely her talent's numbers; got " + opening);
+    }
+
+    // ================================================================== helpers
+
+    /**
+     * Orders March 7th's SKILL at herself and takes that turn.
+     *
+     * <p>\u26a0 ORDERED rather than left to the engine's reference policy. The policy aims her shield at whoever is hurt
+     * worst, and measured in the demo fight that was Luocha until turn 44 -- so a case that waited for the policy to
+     * shield HER was waiting on the content's damage tuning rather than on the log. Her counter needs
+     * `target has_shield`, and this is what puts one there.
+     *
+     * @param session the battle
+     * @return the turn she shielded herself on, or -1 when it never happened
+     */
+    private static int shieldHerself(BattleSession session) {
+        for (int i = 0; i < 40 && !session.isOver(); i++) {
+            CanHit next = session.nextActor();
+            if (next instanceof Character hero && hero.getName().startsWith("March")) {
+                for (BattleSession.SkillOption option : session.availableSkills()) {
+                    if (option.slot() == SkillType.SKILL && option.usable()
+                            && session.targetsFor(option.skill()).contains(hero)) {
+                        session.order(option.skill(), List.of(hero));
+                        session.advance();
+                        return session.turnsTaken();
+                    }
+                }
+            }
+            session.advance();
+        }
+        return -1;
     }
 
 }

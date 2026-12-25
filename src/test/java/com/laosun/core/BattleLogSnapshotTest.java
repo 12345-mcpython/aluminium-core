@@ -27,6 +27,9 @@ public class BattleLogSnapshotTest {
     /** How many turns the scripted battle runs before it is decided; the log is read once it is over. */
     private static final int MAX_TURNS = 130;
 
+    /** How many turns the LONG battle is played for; far more than its log can hold. */
+    private static final int LONG_BATTLE_TURNS = 200;
+
     /**
      * The opening is reported as its own entry, one row per owner, before the first turn does anything -- and it is still there
      * when the battle is over.
@@ -59,12 +62,12 @@ public class BattleLogSnapshotTest {
      *
      * <p>\u26a0 Both halves matter, and each alone would pass a wrong implementation: an unbounded log keeps the opening by never
      * dropping anything (and grows without limit), while a bounded one that hides the count reads like the battle began at the
-     * oldest row it still has. Measured on this demo: a played-out battle is well over the window, so the gap is real, not theoretical.
+     * oldest row it still has. The gap is real, not theoretical: the battle below is one no party can decide, so its log
+     * runs far past the window.
      */
     @Test
     public void theRecentWindowIsBoundedAndTheGapIsCounted() {
-        BattleSession session = new BattleSession();
-        play(session);
+        BattleSession session = longBattle();
 
         List<BattleSession.TurnLog> log = session.log();
         long pinned = countOpeningEntries(log);
@@ -146,6 +149,26 @@ public class BattleLogSnapshotTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /**
+     * A battle that cannot be decided: every monster is given a life pool no party empties in the turns this case
+     * plays, so the log outgrows its window by CONSTRUCTION.
+     *
+     * <p>\u26a0 The demo battle used to be the vehicle -- it ran 120 turns and was "well over the window" -- and then the
+     * engine's own numbers moved: measured, it is now decided in 111 turns with 190 entries, ten short of a 200-entry
+     * window, so a case about the WINDOW went red on the content's damage tuning rather than on the log.
+     *
+     * @return the session, still running
+     */
+    private static BattleSession longBattle() {
+        BattleSession session = new BattleSession();
+        session.enemyFixture(enemies -> enemies.forEach(foe -> foe.installHpBars(List.of(1_000_000_000.0))));
+        session.reset();
+        for (int i = 0; i < LONG_BATTLE_TURNS && !session.isOver(); i++) {
+            session.advance();
+        }
+        return session;
+    }
 
     private static List<BattleSession.TurnLog> playedOutLog() {
         BattleSession session = new BattleSession();

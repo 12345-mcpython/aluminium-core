@@ -194,8 +194,12 @@ public class BattleScreenTest {
      */
     @Test
     public void aLongBattlesLogKeepsItsOpeningAndSaysWhatItDropped() {
+        // A battle no party can decide, so "long" is a property of the fixture rather than of the content's damage tuning:
+        // measured, the demo fight is now decided with its log ten entries short of the window.
         BattleSession session = new BattleSession();
-        for (int i = 0; i < 150 && !session.isOver(); i++) {
+        session.enemyFixture(enemies -> enemies.forEach(foe -> foe.installHpBars(List.of(1_000_000_000.0))));
+        session.reset();
+        for (int i = 0; i < 200 && !session.isOver(); i++) {
             session.advance();
         }
         Assertions.assertTrue(session.trimmedLogEntries() > 0,
