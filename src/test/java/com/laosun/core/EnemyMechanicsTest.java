@@ -49,6 +49,12 @@ public class EnemyMechanicsTest {
         Assertions.assertTrue(free instanceof Enemy, "the pending turn belongs to an enemy, got " + free);
         String name = free.getName();
         int roundBefore = session.round();
+        List<BattleSession.ActionSlot> axis = session.actionAxis();
+        Assertions.assertFalse(axis.isEmpty(), "somebody can still act");
+        Assertions.assertEquals(free, axis.getFirst().signal().getCanHit(),
+                "the earned extra turn puts its actor at the head of the action axis");
+        Assertions.assertEquals(0.0, axis.getFirst().actionValue(), 0.001,
+                "the pending extra turn is ready to act now");
 
         session.advance();
 
