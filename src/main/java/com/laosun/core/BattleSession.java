@@ -156,12 +156,26 @@ public final class BattleSession {
      * @param weapon its light cone, or null for none
      * @param relics its relic pieces, at most one per slot
      * @param exRank whether its 奇缘星魂 (EX rank) is equipped
+     * @param eidolonRank how many ordinary Eidolon ranks (星魂) are active, 0-6; independent of the EX rank
      */
-    public record Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics, boolean exRank) {
+    public record Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics, boolean exRank,
+                          int eidolonRank) {
 
-        /** The original four-field shape: the character's EX rank is not equipped. */
+        public Loadout {
+            if (eidolonRank < 0 || eidolonRank > Constant.EIDOLON_MAX_RANK) {
+                throw new IllegalArgumentException("eidolon rank must be 0-" + Constant.EIDOLON_MAX_RANK
+                        + ", not " + eidolonRank);
+            }
+        }
+
+        /** A character with no ordinary Eidolons active. */
+        public Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics, boolean exRank) {
+            this(cid, level, weapon, relics, exRank, 0);
+        }
+
+        /** The original four-field shape: no ordinary Eidolons and no EX rank are equipped. */
         public Loadout(int cid, int level, WeaponSpec weapon, List<RelicSpec> relics) {
-            this(cid, level, weapon, relics, false);
+            this(cid, level, weapon, relics, false, 0);
         }
     }
 
@@ -923,7 +937,8 @@ public final class BattleSession {
 
     private static Character characterOf(Loadout member, Map<SkillType, Integer> levels, boolean unbounded) {
         Character hero = CharacterFactory.create(member.cid(), member.level(), true,
-                weaponOf(member.weapon()), suitOf(member.relics(), unbounded), 0, member.exRank());
+                weaponOf(member.weapon()), suitOf(member.relics(), unbounded), member.eidolonRank(),
+                member.exRank());
         applySkillLevels(hero, levels);
         return hero;
     }
