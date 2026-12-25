@@ -341,6 +341,9 @@ public final class BattleSession {
     /** What each member of {@link #party} wears, in the same order and of the same size. */
     private List<Loadout> loadouts = bare(DEMO_PARTY);
 
+    /** Whether relic main attributes may pass their usual level caps in this session's builds. */
+    private boolean unboundedRelics;
+
     /** The skill levels each member was built with, by cid and slot; empty when nobody stated any. */
     private Map<Integer, Map<SkillType, Integer>> skillLevels = Map.of();
 
@@ -867,7 +870,7 @@ public final class BattleSession {
     private List<Character> newParty() {
         List<Character> built = new ArrayList<>();
         for (Loadout member : loadouts) {
-            built.add(characterOf(member, skillLevels.get(member.cid())));
+            built.add(characterOf(member, skillLevels.get(member.cid()), unboundedRelics));
         }
 
         // ⚠ Energy starts FULL, deliberately, and this is a game-feel decision rather than a rule.
@@ -893,7 +896,18 @@ public final class BattleSession {
      * @return the character, as the battle would build it
      */
     public static Character characterOf(Loadout member) {
-        return characterOf(member, null);
+        return characterOf(member, null, false);
+    }
+
+    /**
+     * The same, with the caller stating whether relic main attributes may pass their normal level caps.
+     *
+     * @param member    who it is and what it wears
+     * @param unbounded whether the main attribute level caps are lifted
+     * @return the character, as the battle would build it
+     */
+    public static Character characterOf(Loadout member, boolean unbounded) {
+        return characterOf(member, null, unbounded);
     }
 
     /**
@@ -904,8 +918,12 @@ public final class BattleSession {
      * @return the character, as the battle would build it
      */
     public static Character characterOf(Loadout member, Map<SkillType, Integer> levels) {
+        return characterOf(member, levels, false);
+    }
+
+    private static Character characterOf(Loadout member, Map<SkillType, Integer> levels, boolean unbounded) {
         Character hero = CharacterFactory.create(member.cid(), member.level(), true,
-                weaponOf(member.weapon()), suitOf(member.relics()), 0, member.exRank());
+                weaponOf(member.weapon()), suitOf(member.relics(), unbounded), 0, member.exRank());
         applySkillLevels(hero, levels);
         return hero;
     }
@@ -1002,6 +1020,17 @@ public final class BattleSession {
      * @return the suit, or null
      */
     public static RelicSuit suitOf(List<RelicSpec> specs) {
+        return suitOf(specs, false);
+    }
+
+    /**
+     * The same, with the caller stating whether relic main attributes may pass their normal level caps.
+     *
+     * @param specs     the pieces
+     * @param unbounded whether the main attribute level caps are lifted
+     * @return the suit, or null
+     */
+    public static RelicSuit suitOf(List<RelicSpec> specs, boolean unbounded) {
         if (specs == null || specs.isEmpty()) {
             return null;
         }
@@ -1012,9 +1041,21 @@ public final class BattleSession {
             if (!worn.add(slot)) {
                 throw new IllegalArgumentException("two relics for the " + slot + " slot");
             }
-            suit.addToSuit(relicOf(spec, slot));
+            suit.addToSuit(relicOf(spec, slot, unbounded));
         }
         return suit;
+    }
+
+    /**
+     * States whether relic main attributes may exceed the normal level caps in this session's builds.
+     *
+     * <p>This lifts the relic's upgrade level cap, which is also the level the main attribute's value scales
+     * with. The engine's own sub-attribute rule ({@code level <= (promote + 1) * 2}) still applies.
+     *
+     * @param unbounded whether the main attribute level caps are lifted
+     */
+    public void unboundedRelics(boolean unbounded) {
+        this.unboundedRelics = unbounded;
     }
 
     /**
@@ -1028,12 +1069,24 @@ public final class BattleSession {
      * @return the relic
      */
     public static Relic relicOf(RelicSpec spec, RelicType slot) {
+        return relicOf(spec, slot, false);
+    }
+
+    /**
+     * The same, with the caller stating whether the main attribute may pass its normal level caps.
+     *
+     * @param spec      the piece
+     * @param slot      the slot it occupies
+     * @param unbounded whether the relic level may pass 15 and the set part's own maximum
+     * @return the relic
+     */
+    public static Relic relicOf(RelicSpec spec, RelicType slot, boolean unbounded) {
         // \u26a0 The value tables exist for 2-5 stars only, and the builder would throw from deep inside the lookup;
         // refusing here names the piece's own field instead.
         if (spec.star() < 2 || spec.star() > 5) {
             throw new IllegalArgumentException("a relic star must be 2-5, not " + spec.star());
         }
-        if (spec.level() < 0 || spec.level() > 15) {
+        if (spec.level() < 0 || (!unbounded && spec.level() > 15)) {
             throw new IllegalArgumentException("a relic level must be 0-15, not " + spec.level());
         }
         if (spec.setId() != Constant.RELIC_SET_NONE) {
@@ -1045,7 +1098,7 @@ public final class BattleSession {
                 throw new IllegalArgumentException("relic set " + spec.setId() + " " + slot + " comes in up to "
                         + part.rarity() + " stars, not " + spec.star());
             }
-            if (part.maxLevel() != null && spec.level() > part.maxLevel()) {
+            if (!unbounded && part.maxLevel() != null && spec.level() > part.maxLevel()) {
                 throw new IllegalArgumentException("relic set " + spec.setId() + " " + slot + " goes up to level "
                         + part.maxLevel() + ", not " + spec.level());
             }
