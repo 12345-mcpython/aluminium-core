@@ -421,12 +421,16 @@ public final class BattleSession {
     private Skill turnSkill;
 
     /**
-     * What the last insertion attempt did.
+     * Why the last insertion attempt was REFUSED, or an empty string.
      *
      * <p>⚠ This exists because the refusal has to be VISIBLE. Measured: over one battle the key was pressed
      * 29 times and did something once, and every other press was silent -- from a player's seat
      * indistinguishable from a broken key. Silence is the worst possible answer to "I pressed it and nothing
      * happened".
+     *
+     * <p>⚠ A success writes nothing: the battle log already carries the row, and a message saying an ultimate
+     * landed stays on screen for the whole battle -- measured, it was still showing at round nine, long after the
+     * insertion it described.
      */
     private String notice = "";
 
@@ -1253,7 +1257,10 @@ public final class BattleSession {
             if (battle.castUltra(ally, List.of(aim))) {
                 log.write(new TurnLog(log.nextTurn(), ally.getName(), "our turn",
                         "inserted ULTRA at " + aim.getName()));
-                notice = ally.getName() + " inserted an ULTRA at " + aim.getName();
+                // A success says nothing here: the log row above already reports it, and a line that outlives the
+                // insertion reads as news long after the reader has moved on. An earlier refusal is dropped, because
+                // this attempt did not fail.
+                notice = "";
                 return ally;
             }
         }
@@ -1301,7 +1308,8 @@ public final class BattleSession {
         }
         log.write(new TurnLog(log.nextTurn(), member.getName(), "our turn",
                 "inserted ULTRA at " + aim.getName()));
-        notice = member.getName() + " inserted an ULTRA at " + aim.getName();
+        // As in the bare key: a success writes nothing, and any earlier refusal is dropped.
+        notice = "";
         return member;
     }
 
@@ -1710,9 +1718,9 @@ public final class BattleSession {
     }
 
     /**
-     * What the last insertion attempt did, for display.
+     * Why the last insertion attempt was refused, for display.
      *
-     * @return a short message, or an empty string before any attempt
+     * @return a short message, or an empty string when it succeeded or none was tried
      */
     public String notice() {
         return notice;
