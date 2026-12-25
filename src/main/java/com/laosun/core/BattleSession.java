@@ -66,8 +66,11 @@ public final class BattleSession {
     private static final int DAMAGE_TARGETS_SHOWN = 2;
 
 
-    /** A fixed seed, so a session is reproducible and a bug can be looked at twice. */
+    /** The seed a session uses when the caller does not choose one, so its default stays reproducible. */
     private static final long SEED = 20261012L;
+
+    /** The seed the next battle is created with; changing it makes the next build use a different RNG stream. */
+    private long seed = SEED;
 
     /**
      * The party's 秘技, declared for the 4-arg {@code BattleDriver.of}.
@@ -191,6 +194,26 @@ public final class BattleSession {
      */
     public static int pickedLevel() {
         return PICKED_LEVEL;
+    }
+
+    /**
+     * The seed the next battle is created with. The same seed and the same party and settings reproduce the
+     * same random stream and battle.
+     *
+     * @return the seed
+     */
+    public long seed() {
+        return seed;
+    }
+
+    /**
+     * Chooses the seed for the next battle's random source. It is read when a battle is built; an already
+     * running battle is not changed.
+     *
+     * @param seed any {@code long}; negative values are valid seeds
+     */
+    public void seed(long seed) {
+        this.seed = seed;
     }
 
     /** The demo party, in the order it is listed on screen, at the levels the engine's own demo uses. */
@@ -637,11 +660,11 @@ public final class BattleSession {
             if (enemyFixture != null) {
                 enemyFixture.accept(built);
             }
-            nextBattle = new Battle(newParty(), built, new Random(SEED), nextTechniques);
+            nextBattle = new Battle(newParty(), built, new Random(seed), nextTechniques);
             nextWaves = null;
         } else {
             StageBean stage = StageFactory.requireStage(stageId);
-            nextBattle = new Battle(newParty(), new ArrayList<>(), new Random(SEED), GameData.DEFAULT,
+            nextBattle = new Battle(newParty(), new ArrayList<>(), new Random(seed), GameData.DEFAULT,
                     nextTechniques);
             StageFactory.applyStageRules(nextBattle, stageId);
             // ⚠ The four-argument constructor is the one that carries the stage's own invasion binding. The
