@@ -779,19 +779,6 @@ public final class BattleSession {
                 nextBattle.declareEntrant(entrant, EntryMethod.MAP_ATTACK);
             }
         }
-        // Pearl's 【美学底本】 is the earlier, engine-held version of the same entrance holder. The
-        // core is the only layer that knows which party member carries her technique, so it hands the
-        // engine the same declared entrant whenever her technique is one of the released ones.
-        boolean pearlReleased = false;
-        for (int cid : techniquesOn) {
-            if (cid == 1503) {
-                pearlReleased = true;
-                break;
-            }
-        }
-        if (pearlReleased) {
-            nextBattle.markArchetypeHolder(entrant);
-        }
     }
 
     /**
