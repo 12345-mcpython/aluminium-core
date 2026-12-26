@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.laosun.aluminium.content.GameData;
+import com.laosun.aluminium.enums.Path;
 import com.laosun.aluminium.model.CharacterData;
 
 /**
@@ -34,8 +35,9 @@ public final class PartyPicker {
      * @param name    its English name, the same one the camps draw
      * @param element its element, upper-cased for the row
      * @param rarity  4 or 5 stars, as the content states
+     * @param path    its Path in English title case; the distinguishing suffix for form variants sharing a name
      */
-    public record Choice(int id, String name, String element, int rarity) {
+    public record Choice(int id, String name, String element, int rarity, String path) {
     }
 
     /** How many characters a battle may take: the game's own party size. */
@@ -82,7 +84,8 @@ public final class PartyPicker {
         for (Map.Entry<Integer, CharacterData> entry : GameData.DEFAULT.characters().entrySet()) {
             CharacterData data = entry.getValue();
             choices.add(new Choice(entry.getKey(), name(data, entry.getKey()),
-                    data.attribute() == null ? "?" : data.attribute().toUpperCase(Locale.ROOT), data.rarity()));
+                    data.attribute() == null ? "?" : data.attribute().toUpperCase(Locale.ROOT), data.rarity(),
+                    path(data)));
         }
         choices.sort(Comparator.comparingInt(Choice::rarity).reversed()
                 .thenComparing(Choice::name, String.CASE_INSENSITIVE_ORDER));
@@ -106,6 +109,16 @@ public final class PartyPicker {
         }
         String english = data.name().english();
         return english == null || english.isBlank() ? "#" + id : english;
+    }
+
+    /** The Path in the same Title Case the reliquary-archiver export uses; empty for an unknown Path. */
+    private static String path(CharacterData data) {
+        Path path = Path.fromMt(data.mt());
+        if (path == Path.OTHER) {
+            return "";
+        }
+        String lower = path.name().toLowerCase(Locale.ROOT);
+        return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
     }
 
     /**
