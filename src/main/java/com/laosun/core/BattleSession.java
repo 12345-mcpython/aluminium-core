@@ -968,12 +968,24 @@ public final class BattleSession {
      * {@code Battle.startBattle} only fills a slot the character does not already carry, so an installed one keeps its
      * level instead of being replaced by the level-1 default.
      *
+     * <p>The enhanced-basic enum is an alias for the basic attack's level, not a second editable level: an
+     * enhanced basic keeps the level of the slot it replaces. If a caller states both keys, {@code COMMON}
+     * is authoritative; an {@code ENHANCED_BASIC}-only legacy map is read as {@code COMMON}.
+     *
      * @param hero   the built character
      * @param levels slot to level, or {@code null} for none
      */
     private static void applySkillLevels(Character hero, Map<SkillType, Integer> levels) {
         if (levels == null || levels.isEmpty()) {
             return;
+        }
+        EnumMap<SkillType, Integer> effective = new EnumMap<>(SkillType.class);
+        effective.putAll(levels);
+        if (effective.containsKey(SkillType.ENHANCED_BASIC)) {
+            Integer enhancedBasic = effective.remove(SkillType.ENHANCED_BASIC);
+            if (effective.get(SkillType.COMMON) == null) {
+                effective.put(SkillType.COMMON, enhancedBasic);
+            }
         }
         int cid = hero.getCid();
         GameData data = GameData.DEFAULT;
@@ -985,7 +997,7 @@ public final class BattleSession {
         if (hero.getSkillLevel() != null) {
             declared.putAll(hero.getSkillLevel());
         }
-        for (Map.Entry<SkillType, Integer> entry : levels.entrySet()) {
+        for (Map.Entry<SkillType, Integer> entry : effective.entrySet()) {
             SkillType slot = entry.getKey();
             if (MemospriteLevels.isAggregate(slot)) {
                 declared.put(slot, entry.getValue() == null ? 0 : entry.getValue());
@@ -1010,8 +1022,12 @@ public final class BattleSession {
                     : any.atSlot(dataSlot, level));
             declared.put(slot, level);
         }
+        Integer basic = effective.get(SkillType.COMMON);
+        if (basic != null) {
+            declared.put(SkillType.ENHANCED_BASIC, basic);
+        }
         hero.setSkillLevel(declared);
-        MemospriteLevels.apply(hero, levels);
+        MemospriteLevels.apply(hero, effective);
     }
 
     private static void restoreMemospriteLevels(Battle battle, Map<Integer, Map<SkillType, Integer>> levels) {
