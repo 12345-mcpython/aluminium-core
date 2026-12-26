@@ -703,6 +703,9 @@ public final class BattleSession {
         // \u26a0 Through the driver, so the listener hears about the start. Calling `battle.startBattle()` directly left
         // `onBattleStart` dead -- measured, a whole battle with no first line in the log.
         nextDriver.startBattle();
+        // Opening hooks clear every per-battle bonus. Put the player-declared memosprite levels back on the
+        // characters that just started, on top of whatever their own trace/Eidolon raises installed.
+        restoreMemospriteLevels(nextBattle, skillLevels);
         if (nextWaves != null) {
             // The first wave prepares before the opening so a declared map attack can name its target; it enters
             // here, after the opening hooks, exactly as every later wave does.
@@ -984,6 +987,10 @@ public final class BattleSession {
         }
         for (Map.Entry<SkillType, Integer> entry : levels.entrySet()) {
             SkillType slot = entry.getKey();
+            if (MemospriteLevels.isAggregate(slot)) {
+                declared.put(slot, entry.getValue() == null ? 0 : entry.getValue());
+                continue;
+            }
             Integer dataSlot = Constant.SKILL_SLOT.get(slot);
             if (dataSlot == null) {
                 throw new IllegalArgumentException(slot + " is not a skill slot a character carries");
@@ -1004,6 +1011,19 @@ public final class BattleSession {
             declared.put(slot, level);
         }
         hero.setSkillLevel(declared);
+        MemospriteLevels.apply(hero, levels);
+    }
+
+    private static void restoreMemospriteLevels(Battle battle, Map<Integer, Map<SkillType, Integer>> levels) {
+        if (levels == null || levels.isEmpty()) {
+            return;
+        }
+        for (Character member : battle.characters()) {
+            Map<SkillType, Integer> own = levels.get(member.getCid());
+            if (own != null) {
+                MemospriteLevels.apply(member, own);
+            }
+        }
     }
 
     /**
